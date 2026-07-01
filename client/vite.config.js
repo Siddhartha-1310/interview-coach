@@ -10,7 +10,7 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:5000',
+        target: 'https://interview-coach-api-1rip.onrender.com',
         changeOrigin: true
       }
     }
