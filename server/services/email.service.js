@@ -80,7 +80,8 @@ const buildTransporter = () => {
       host: 'smtp.gmail.com',
       port: 587,          // STARTTLS — works on all networks, avoids IPv6 ECONNREFUSED
       secure: false,      // false = upgrade to TLS via STARTTLS after connect
-      requireTLS: true,   // reject if server doesn't offer STARTTLS
+      requireTLS: true,
+      family: 4,// reject if server doesn't offer STARTTLS
       auth: {
         user: process.env.GMAIL_USER,
         pass: process.env.GMAIL_APP_PASSWORD
