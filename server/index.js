@@ -10,16 +10,27 @@ const { registerWeeklyDigestJob } = require('./jobs/weeklyDigest.job');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// CORS — allow local dev + production frontend
-const allowedOrigins = [
-  process.env.FRONTEND_URL,
-  'https://interview-coach-rust.vercel.app',
-  'http://localhost:5173',
-  'http://localhost:3000'
-].filter(Boolean);
+// CORS — allow local dev + all Vercel deployments (production + previews) + FRONTEND_URL override
+const VERCEL_PATTERN = /^https:\/\/[\w-]+-[\w-]+-[\w-]+\.vercel\.app$/;  // preview URLs
+const VERCEL_PROD    = 'https://interview-coach-rust.vercel.app';
 
 app.use(cors({
-  origin: allowedOrigins,
+  origin: (origin, callback) => {
+    // Allow requests with no origin (mobile apps, curl, Postman)
+    if (!origin) return callback(null, true);
+
+    const allowed =
+      origin === VERCEL_PROD                          ||  // production frontend
+      VERCEL_PATTERN.test(origin)                     ||  // any Vercel preview URL
+      origin === process.env.FRONTEND_URL             ||  // custom override via env
+      origin === 'http://localhost:5173'              ||  // Vite dev server
+      origin === 'http://localhost:3000';                 // CRA / other dev server
+
+    if (allowed) return callback(null, true);
+
+    console.warn(`[CORS] Blocked origin: ${origin}`);
+    callback(new Error(`CORS policy: origin ${origin} not allowed`));
+  },
   credentials: true
 }));
 app.use(express.json());
