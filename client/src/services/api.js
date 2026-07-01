@@ -7,11 +7,10 @@ export const setAuthToken = (token) => {
 };
 
 const getBaseURL = () => {
-    const url = import.meta.env.VITE_API_URL || '/api';
-    if (url.startsWith('http') && !url.endsWith('/api')) {
-          return `${url}/api`;
-    }
-    return url;
+    // VITE_API_URL should be set to the full base path including /api
+    // e.g. https://interview-coach-api-1rip.onrender.com/api
+    // For local dev, fall back to '/api' which Vite's proxy will forward correctly.
+    return import.meta.env.VITE_API_URL || '/api';
 };
 
 const api = axios.create({

@@ -78,10 +78,10 @@ const buildTransporter = () => {
     }
     return nodemailer.createTransport({
       host: 'smtp.gmail.com',
-      port: 587,          // STARTTLS — works on all networks, avoids IPv6 ECONNREFUSED
+      port: 587,          // STARTTLS — works on all networks
       secure: false,      // false = upgrade to TLS via STARTTLS after connect
-      requireTLS: true,
-      family: 4,// reject if server doesn't offer STARTTLS
+      requireTLS: true,   // reject if server doesn't offer STARTTLS
+      family: 4,          // force IPv4 — Render blocks outbound IPv6 (ENETUNREACH)
       auth: {
         user: process.env.GMAIL_USER,
         pass: process.env.GMAIL_APP_PASSWORD
