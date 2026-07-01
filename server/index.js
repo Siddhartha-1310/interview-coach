@@ -11,9 +11,12 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 // CORS — allow local dev + production frontend
-const allowedOrigins = process.env.FRONTEND_URL
-  ? [process.env.FRONTEND_URL, 'http://localhost:5173', 'http://localhost:3000']
-  : ['http://localhost:5173', 'http://localhost:3000'];
+const allowedOrigins = [
+  process.env.FRONTEND_URL,
+  'https://interview-coach-rust.vercel.app',
+  'http://localhost:5173',
+  'http://localhost:3000'
+].filter(Boolean);
 
 app.use(cors({
   origin: allowedOrigins,
