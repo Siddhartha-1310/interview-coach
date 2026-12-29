@@ -1,7 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { summarize, validateReview } = require('../utils/scoring');
-process.env.GROQ_API_KEY = 'test';
 const Session = require('../models/Session');
 const User = require('../models/User');
 const ai = require('../services/ai.service');

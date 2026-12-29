@@ -1,11 +1,8 @@
-const { Groq } = require("groq-sdk");
+const { current } = require('./groqSession');
 require("dotenv").config();
 const { validateReview } = require('../utils/scoring');
 const roleTemplates = require('../utils/roleTemplates');
 const interviewStyleTemplates = require('../utils/interviewStyleTemplates');
-
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-const DEFAULT_MODEL = "llama-3.3-70b-versatile";
 
 const getJsonFromResponse = (text) => {
   try {
@@ -22,12 +19,13 @@ const formatHistory = (history) => {
 };
 
 const callGroq = async (systemMessage, userMessage, temperature = 0.5) => {
+  const { groq, model } = current();
   const completion = await groq.chat.completions.create({
     messages: [
       { role: "system", content: systemMessage },
       { role: "user", content: userMessage }
     ],
-    model: DEFAULT_MODEL,
+    model,
     temperature,
     response_format: { type: "json_object" },
   });
@@ -188,7 +186,7 @@ Return JSON:
   try {
     return await callGroq(systemMessage, userMessage);
   } catch (err) {
-    console.error("Gap Analysis failed", err);
+    if (err.status) throw err;
     return {
       matchedSkills: [],
       missingSkills: [],

@@ -6,6 +6,7 @@ const TEST_PARAGRAPH =
   'Artificial intelligence systems increasingly emphasize interpretability, resilience, and computational efficiency. Please evaluate whether my pronunciation, synchronization, and technical articulation remain consistently understandable throughout this simulation.';
 
 const PreJoinScreen = ({
+  audioEnabled,
   monitoringEnabled,
   jobRole,
   onJoin,
@@ -33,9 +34,10 @@ const PreJoinScreen = ({
 
     const initDevices = async () => {
       try {
+        if (!audioEnabled && !monitoringEnabled) return;
         const stream = await navigator.mediaDevices.getUserMedia({
           video: monitoringEnabled,
-          audio: { echoCancellation: true }
+          audio: audioEnabled && { echoCancellation: true }
         });
 
         if (!mounted) {
@@ -58,7 +60,7 @@ const PreJoinScreen = ({
         const AudioContextClass =
           window.AudioContext || window.webkitAudioContext;
 
-        if (AudioContextClass) {
+        if (audioEnabled && AudioContextClass) {
           audioContextRef.current = new AudioContextClass();
           analyserRef.current = audioContextRef.current.createAnalyser();
           const source =
@@ -122,7 +124,7 @@ const PreJoinScreen = ({
         audioContextRef.current.close();
       }
     };
-  }, [monitoringEnabled]);
+  }, [monitoringEnabled, audioEnabled]);
 
   const handleTestSpeaker = () => {
     speakAloud(
@@ -264,7 +266,7 @@ const PreJoinScreen = ({
               <li>
                 <span>Microphone</span>
                 <span className={micStatus === 'ok' ? 'status-ok' : 'status-err'}>
-                  {micStatus === 'ok'
+                  {!audioEnabled ? 'Typed answers' : micStatus === 'ok'
                     ? 'Connected'
                     : micStatus === 'checking'
                       ? 'Checking...'
@@ -305,7 +307,7 @@ const PreJoinScreen = ({
           </div>
         </div>
 
-        <div className="transcription-test-box">
+        {audioEnabled && <div className="transcription-test-box">
           <h3>Microphone &amp; Transcription Test</h3>
           <p className="test-instructions">
             Please read the following paragraph aloud to test clarity:
@@ -339,7 +341,7 @@ const PreJoinScreen = ({
               )}
             </div>
           )}
-        </div>
+        </div>}
 
         <div className="join-footer">
           <button
@@ -351,7 +353,7 @@ const PreJoinScreen = ({
           </button>
           {!isReady && (
             <p className="not-ready-hint">
-              Waiting for devices and voice to initialize...
+              Camera access is needed for monitored practice.
             </p>
           )}
         </div>

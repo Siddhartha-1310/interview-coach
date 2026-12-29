@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useEffectEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import api from '../services/api';
+import api, { getConnection } from '../services/api';
 import { useFaceMonitor } from '../hooks/useFaceMonitor';
 import CodeEditor from '../components/CodeEditor';
 import PreJoinScreen from '../components/PreJoinScreen';
@@ -8,6 +8,7 @@ import { getAudioStream, getRecorderConfig, normalizeTranscript } from '../utils
 import './Interview.css';
 
 const Interview = () => {
+  const audioEnabled = Boolean(getConnection()?.audio);
   const location = useLocation();
   const navigate = useNavigate();
   const sessionData = location.state?.sessionData || {};
@@ -315,7 +316,7 @@ const Interview = () => {
           } catch (err) {
             console.error(err);
             setCallState('candidate_turn');
-            setUserCaption('Failed to transcribe audio.');
+            setUserCaption(err.response?.data?.message || 'Transcription failed. You can type your answer.');
           }
         };
 
@@ -450,6 +451,7 @@ const Interview = () => {
       <PreJoinScreen 
         monitoringEnabled={monitoringEnabled}
         jobRole={jobRole}
+        audioEnabled={audioEnabled}
         onJoin={handleJoinInterview}
         selectedVoice={selectedVoice}
         speakAloud={speakAloud}
@@ -563,7 +565,7 @@ const Interview = () => {
           {callState === 'candidate_turn' && (
             <div>
               <form onSubmit={e => { e.preventDefault(); handleProcessTurn(draft); }}>
-                <input aria-label="Typed answer" placeholder="Type your answer or use the mic"
+                <input aria-label="Typed answer" placeholder={audioEnabled ? "Type your answer or use the mic" : "Type your answer"}
                   style={{width:'min(65vw, 440px)', padding:10, borderRadius:8}}
                   value={draft} onChange={e => setDraft(e.target.value)} />
                 <button type="submit" disabled={!draft.trim()} style={{padding:10}}>Send</button>
@@ -608,6 +610,7 @@ const Interview = () => {
         <button 
           className={`control-btn ${['candidate_turn', 'ai_speaking', 'intro'].includes(callState) ? 'control-btn--mic-ready' : ''} ${callState === 'recording' ? 'control-btn--mic-recording' : ''}`}
           style={{ width: '64px', height: '64px', fontSize: '24px' }}
+          hidden={!audioEnabled}
           onClick={handleMicToggle}
           disabled={!['candidate_turn', 'recording', 'ai_speaking', 'intro'].includes(callState)}
           title={callState === 'recording' ? "Stop Recording" : "Start Recording"}

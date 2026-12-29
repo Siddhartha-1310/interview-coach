@@ -1,3 +1,4 @@
+const { providerError } = require('../services/groqSession');
 const Session = require('../models/Session');
 const aiService = require('../services/ai.service');
 const { summarize } = require('../utils/scoring');
@@ -135,6 +136,7 @@ const startSession = async (req, res) => {
       settings: config
     });
   } catch (error) {
+    if (error?.status || error?.name?.startsWith('API')) return providerError(res, error);
     console.error('Start Session Error:', error);
     res.status(500).json({ message: 'Server error while starting session' });
   }
@@ -457,6 +459,7 @@ const processTurn = async (req, res) => {
     await session.save();
     res.status(200).json(responseAction);
   } catch (error) {
+    if (error?.status || error?.name?.startsWith('API')) return providerError(res, error);
     console.error('Process Turn Error:', error);
     res.status(500).json({ message: 'Server error while processing turn' });
   }
@@ -537,6 +540,7 @@ const submitCode = async (req, res) => {
     res.json({ action: "scored", reply: answerObj.feedback, nextQuestion: nextQ,
       scoreResult: answerObj, shouldAdvance: true, sessionEnded: false });
   } catch (error) {
+    if (error?.status || error?.name?.startsWith('API')) return providerError(res, error);
     console.error('Submit Code Error:', error);
     res.status(500).json({ message: 'Server error while reviewing code' });
   }
@@ -566,6 +570,7 @@ const recordMonitorEvent = async (req, res) => {
     await session.save();
     res.status(200).json({ violationCount: session.violationCount, tabSwitchWarnings: session.tabSwitchWarnings });
   } catch (error) {
+    if (error?.status || error?.name?.startsWith('API')) return providerError(res, error);
     console.error('Record Monitor Event Error:', error);
     res.status(500).json({ message: 'Server error' });
   }
@@ -621,6 +626,7 @@ const finishSession = async (req, res) => {
 
     res.status(200).json({ session, finalSummary });
   } catch (error) {
+    if (error?.status || error?.name?.startsWith('API')) return providerError(res, error);
     console.error('Finish Session Error:', error);
     res.status(500).json({ message: 'Server error' });
   }
@@ -679,6 +685,7 @@ const generateSummary = async (req, res) => {
     
     res.status(200).json({ summary });
   } catch (error) {
+    if (error?.status || error?.name?.startsWith('API')) return providerError(res, error);
     console.error('Generate Summary Error:', error);
     res.status(500).json({ message: 'Server error while generating summary' });
   }
