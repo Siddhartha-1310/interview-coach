@@ -1,11 +1,10 @@
 const Session = require('../models/Session');
 const aiService = require('../services/ai.service');
-const codeRunner = require('../services/codeRunner.service');
+const { summarize } = require('../utils/scoring');
 const Resume = require('../models/Resume');
 const User = require('../models/User');
 const {
   sendSessionCompleteEmail,
-  sendCodingResultEmail,
   sendTerminationEmail
 } = require('../services/email.service');
 
@@ -30,38 +29,22 @@ const validateGeneratedQuestion = async (config, generatedQuestion, session) => 
     generatedQuestion.question = "Can you share a time when you had to work closely with someone whose personality was very different from yours?";
   }
   
-  if (config.interviewMode === 'Coding Round' && session.answers.length >= 2 && session.answers.filter(a => a.type === 'coding').length === 0) {
-    console.log("[GUARDRAIL] Forcing coding question in Coding Round.");
-    generatedQuestion.shouldOpenCodeEditor = true;
-    generatedQuestion.questionType = 'coding';
-    generatedQuestion.codingLanguage = 'python';
+  if (typeof generatedQuestion.question !== 'string' || !generatedQuestion.question.trim()) {
+    throw new Error('Missing interview question');
   }
-
-  // Schema fix for coding
-  if (generatedQuestion.shouldOpenCodeEditor || generatedQuestion.questionType === 'coding') {
-    generatedQuestion.shouldOpenCodeEditor = true;
+  generatedQuestion.shouldConclude = generatedQuestion.shouldConclude === true;
+  generatedQuestion.shouldOpenCodeEditor = !generatedQuestion.shouldConclude &&
+    (generatedQuestion.shouldOpenCodeEditor === true || generatedQuestion.questionType === 'coding');
+  // Static review only. Never invent tests or expose evaluator notes.
+  delete generatedQuestion.hiddenTestCases;
+  delete generatedQuestion.evaluationNotes;
+  if (generatedQuestion.shouldOpenCodeEditor) {
     generatedQuestion.codingLanguage = 'python';
-    
-    if (!generatedQuestion.problemStatement) {
-      generatedQuestion.problemStatement = generatedQuestion.question || "Write a python function to solve the problem.";
-    }
-    if (!generatedQuestion.functionSignature) {
-      generatedQuestion.functionSignature = "def solve(nums):";
-    }
-    if (!generatedQuestion.sampleTestCases || generatedQuestion.sampleTestCases.length === 0) {
-      generatedQuestion.sampleTestCases = [
-        { id: "s1", input: "[1,2]", expectedOutput: "3", explanation: "1+2=3" },
-        { id: "s2", input: "[0]", expectedOutput: "0", explanation: "0=0" }
-      ];
-    }
-    if (!generatedQuestion.hiddenTestCases || generatedQuestion.hiddenTestCases.length === 0) {
-      generatedQuestion.hiddenTestCases = [
-        { id: "h1", input: "[10,20]", expectedOutput: "30" },
-        { id: "h2", input: "[-1,1]", expectedOutput: "0" }
-      ];
-    }
+    generatedQuestion.problemStatement ||= generatedQuestion.question;
+    generatedQuestion.sampleTestCases = Array.isArray(generatedQuestion.sampleTestCases)
+      ? generatedQuestion.sampleTestCases.filter(tc => typeof tc?.input === 'string' && typeof tc.expectedOutput === 'string')
+      : [];
   }
-
   return generatedQuestion;
 };
 
@@ -135,7 +118,7 @@ const startSession = async (req, res) => {
         originalName: resume.originalName,
         extractedText: resume.extractedText
       },
-      conversationHistory: [],
+      conversationHistory: [{ role: "ai", message: insights.openingQuestion }],
       dialogueState: {
         currentStage: 'initial',
         activeCodingQuestion: null
@@ -162,31 +145,21 @@ const processTurn = async (req, res) => {
     const { sessionId, transcript } = req.body;
     const userId = req.user.userId;
 
-    if (!sessionId || !transcript) {
+    if (!sessionId || typeof transcript !== "string" || !transcript.trim()) {
       return res.status(400).json({ message: 'Missing sessionId or transcript' });
     }
 
     const session = await Session.findOne({ _id: sessionId, userId });
     if (!session) return res.status(404).json({ message: 'Session not found' });
+    if (session.status !== "in_progress") return res.status(409).json({ message: "Interview already ended" });
+    if (req.body.questionIndex != null && req.body.questionIndex !== session.currentQuestionIndex) {
+      return res.status(409).json({ message: "Question changed. Check your session before retrying." });
+    }
 
     const config = buildConfig(session);
 
-    // Handle explicit coding request
-    const codeKeywords = ["open editor", "open code editor", "let me code", "i want to code", "show editor", "give me editor", "ready to code", "coding"];
-    const cleanTranscript = transcript.toLowerCase();
-    
-    if (codeKeywords.some(kw => cleanTranscript.includes(kw))) {
-      let activeQ = session.dialogueState.activeCodingQuestion;
-      if (!activeQ || !activeQ.sampleTestCases || activeQ.sampleTestCases.length === 0) {
-        activeQ = await validateGeneratedQuestion(config, {
-          question: session.currentQuestionText,
-          questionType: 'coding',
-          shouldOpenCodeEditor: true
-        }, session);
-        session.dialogueState.activeCodingQuestion = activeQ;
-        await session.save();
-      }
-
+    const activeQ = session.dialogueState.activeCodingQuestion;
+    if (activeQ && /^(?:please )?(?:open (?:the )?(?:code )?editor|let me code|ready to code)[.!?]*$/i.test(transcript.trim())) {
       return res.status(200).json({
         action: "coding",
         reply: "Sure, opening the code editor now.",
@@ -259,14 +232,13 @@ const processTurn = async (req, res) => {
         nextQ = await validateGeneratedQuestion(config, nextQ, session);
 
         session.questions.push(nextQ.question);
+        session.dialogueState.partialAnswer = "";
         session.currentQuestionIndex += 1;
         session.currentQuestionText = nextQ.question;
         session.dialogueState.currentStage = nextQ.interviewStage || session.dialogueState.currentStage;
         session.conversationHistory.push({ role: "ai", message: nextQ.question });
         
-        if (nextQ.shouldOpenCodeEditor) {
-          session.dialogueState.activeCodingQuestion = nextQ;
-        }
+        session.dialogueState.activeCodingQuestion = nextQ.shouldOpenCodeEditor ? nextQ : null;
 
         responseAction.action = nextQ.shouldOpenCodeEditor ? "open_code_editor" : "next_question";
         responseAction.nextQuestion = nextQ;
@@ -310,24 +282,7 @@ const processTurn = async (req, res) => {
       session.finalConclusion = conclusionData.finalConclusion;
       session.interviewSummary = conclusionData.interviewSummary;
 
-      let ts = 0, cs = 0, bs = 0, ps = 0, count = 0;
-      session.answers.forEach(a => { 
-        if (a.score) { 
-          ts += a.technicalScore || a.score; 
-          cs += a.communicationScore || a.score;
-          bs += a.behavioralScore || a.score;
-          ps += a.problemSolvingScore || a.score;
-          count++; 
-        } 
-      });
-      if (count > 0) {
-        session.overallAverageScore = Number(((ts+cs+bs+ps)/(4*count)).toFixed(1));
-        session.overallTechnicalScore = Number((ts/count).toFixed(1));
-        session.overallCommunicationScore = Number((cs/count).toFixed(1));
-        session.overallBehavioralScore = Number((bs/count).toFixed(1));
-        session.overallProblemSolvingScore = Number((ps/count).toFixed(1));
-      }
-
+      responseAction.finalSummary = summarize(session);
       session.conversationHistory.push({ role: "ai", message: responseAction.reply });
       await session.save();
 
@@ -341,7 +296,7 @@ const processTurn = async (req, res) => {
 
     if (classification.intent === "repeat_request") {
       responseAction.action = "repeat";
-      responseAction.reply = classification.assistantReply || `Sure. The question was: ${session.currentQuestionText}`;
+      responseAction.reply = `Sure. The question was: ${session.currentQuestionText}`;
       session.answers.push({
         questionIndex: session.currentQuestionIndex,
         question: session.currentQuestionText,
@@ -385,14 +340,13 @@ const processTurn = async (req, res) => {
       nextQ = await validateGeneratedQuestion(config, nextQ, session);
 
       session.questions.push(nextQ.question);
+      session.dialogueState.partialAnswer = "";
       session.currentQuestionIndex += 1;
       session.currentQuestionText = nextQ.question;
       session.dialogueState.currentStage = nextQ.interviewStage || session.dialogueState.currentStage;
       session.conversationHistory.push({ role: "ai", message: nextQ.question });
       
-      if (nextQ.shouldOpenCodeEditor) {
-        session.dialogueState.activeCodingQuestion = nextQ;
-      }
+      session.dialogueState.activeCodingQuestion = nextQ.shouldOpenCodeEditor ? nextQ : null;
 
       responseAction.action = nextQ.shouldOpenCodeEditor ? "open_code_editor" : "skip";
       responseAction.reply = "Alright, let's skip that one. " + (nextQ.shouldOpenCodeEditor ? "Here is a coding challenge." : "");
@@ -405,9 +359,7 @@ const processTurn = async (req, res) => {
     
     } else if (classification.intent === "end_request") {
       session.status = "ended_early";
-      let count = session.answers.filter(a => a.score).length;
-      if (count > 0) session.overallAverageScore = session.answers.reduce((acc, curr) => acc + (curr.score||0), 0) / count;
-      
+      responseAction.finalSummary = summarize(session);
       responseAction.action = "end";
       responseAction.reply = "Okay, we will stop here. Thank you for your time.";
       responseAction.sessionEnded = true;
@@ -420,6 +372,7 @@ const processTurn = async (req, res) => {
     
     } else if (classification.intent === "partial_answer") {
       if (classification.shouldGenerateFollowUp && classification.assistantReply) {
+        session.dialogueState.partialAnswer = [session.dialogueState.partialAnswer, transcript].filter(Boolean).join(' ');
         responseAction.action = "follow_up";
         responseAction.reply = classification.assistantReply;
         session.conversationHistory.push({ role: "ai", message: classification.assistantReply });
@@ -428,20 +381,22 @@ const processTurn = async (req, res) => {
       }
     }
     
-    if (classification.shouldScore) {
+    if (classification.intent === "final_answer" || (classification.intent === "partial_answer" && responseAction.action !== "follow_up")) {
       console.log(`[DEBUG INTERVIEW] Scoring Answer... Emphasis=${config.emphasis}`);
+      const fullAnswer = [session.dialogueState.partialAnswer, transcript].filter(Boolean).join(' ');
       const evalResult = await aiService.scoreAnswer({
         question: session.currentQuestionText,
-        answer: classification.extractedAnswer || transcript,
+        answer: fullAnswer,
         conversationHistory: session.conversationHistory,
         config,
         interviewInsights: session.interviewInsights
       });
 
       const answerObj = {
+        historyIndex: session.conversationHistory.length - 1,
         questionIndex: session.currentQuestionIndex,
         question: session.currentQuestionText,
-        answer: classification.extractedAnswer || transcript,
+        answer: fullAnswer,
         rawTranscript: transcript,
         answerType: "voice",
         score: evalResult.score,
@@ -456,7 +411,7 @@ const processTurn = async (req, res) => {
         timestamps: { answerCompletedAt: new Date() }
       };
 
-      const existingUnscored = session.answers.find(a => a.questionIndex === session.currentQuestionIndex && !a.score && a.answerType === "voice");
+      const existingUnscored = session.answers.find(a => a.questionIndex === session.currentQuestionIndex && a.score == null && a.answerType === "voice");
       if (existingUnscored) {
         Object.assign(existingUnscored, answerObj);
       } else {
@@ -480,6 +435,7 @@ const processTurn = async (req, res) => {
       console.log(`[DEBUG INTERVIEW] Next Question OK: Type=${nextQ.questionType}, Editor=${nextQ.shouldOpenCodeEditor}, Conclude=${nextQ.shouldConclude}`);
 
       session.questions.push(nextQ.question);
+      session.dialogueState.partialAnswer = "";
       session.currentQuestionIndex += 1;
       session.currentQuestionText = nextQ.question;
       session.dialogueState.currentStage = nextQ.interviewStage || session.dialogueState.currentStage;
@@ -489,9 +445,7 @@ const processTurn = async (req, res) => {
         session.dialogueState.currentStage = 'wrap_up';
       }
 
-      if (nextQ.shouldOpenCodeEditor) {
-        session.dialogueState.activeCodingQuestion = nextQ;
-      }
+      session.dialogueState.activeCodingQuestion = nextQ.shouldOpenCodeEditor ? nextQ : null;
 
       responseAction.action = nextQ.shouldOpenCodeEditor ? "open_code_editor" : "scored";
       responseAction.scoreResult = answerObj;
@@ -508,123 +462,50 @@ const processTurn = async (req, res) => {
   }
 };
 
-const runCode = async (req, res) => {
+const runCode = (_req, res) => res.status(503).json({
+  message: 'Execution unavailable. Submit for static AI review.'
+});
+
+const submitCode = async (req, res) => {
   try {
     const { sessionId, code, language } = req.body;
     const userId = req.user.userId;
 
-    if (!sessionId || !code) return res.status(400).json({ message: 'Missing fields' });
-    console.log("[runCode] sessionId:", sessionId);
-
-    const session = await Session.findOne({ _id: sessionId, userId });
-    if (!session) return res.status(404).json({ message: 'Session not found' });
-
-    const activeQuestion = session.dialogueState.activeCodingQuestion;
-    console.log("[runCode] activeCodingQuestion title:", activeQuestion?.title || activeQuestion?.questionType);
-    if (!activeQuestion) return res.status(400).json({ message: 'No active coding question found' });
-
-    const sampleTests = activeQuestion.sampleTestCases || [];
-    
-    // Run ONLY against sample tests
-    const runResults = await codeRunner.runCode(code, language, sampleTests, activeQuestion.functionSignature);
-
-    session.codingAttempts.push({
-      questionIndex: session.currentQuestionIndex,
-      code,
-      language,
-      action: "run",
-      sampleTestSummary: {
-        passed: runResults.summary.passed,
-        total: sampleTests.length
-      }
-    });
-    await session.save();
-
-    res.status(200).json({ runResults });
-  } catch (error) {
-    console.error('Run Code Error:', error);
-    res.status(500).json({ message: 'Server error while running code' });
-  }
-};
-
-const submitCode = async (req, res) => {
-  try {
-    const { sessionId, questionIndex, question, code, language } = req.body;
-    const userId = req.user.userId;
-
-    if (!sessionId || !code || !language) {
+    if (!sessionId || typeof code !== "string" || !code.trim() || language !== "python") {
       return res.status(400).json({ message: 'Missing required fields' });
     }
 
     const session = await Session.findOne({ _id: sessionId, userId });
     if (!session) return res.status(404).json({ message: 'Session not found' });
+    if (session.status !== "in_progress") return res.status(409).json({ message: "Interview already ended" });
+    if (req.body.questionIndex != null && req.body.questionIndex !== session.currentQuestionIndex) {
+      return res.status(409).json({ message: "Question changed. Check your session before retrying." });
+    }
 
     const config = buildConfig(session);
     const activeQuestion = session.dialogueState.activeCodingQuestion;
     if (!activeQuestion) return res.status(400).json({ message: 'No active coding question found' });
 
-    const sampleTests = activeQuestion.sampleTestCases || [];
-    const hiddenTests = activeQuestion.hiddenTestCases || [];
-
-    // 1. Execute Code
-    const sampleResults = await codeRunner.runCode(code, language, sampleTests, activeQuestion.functionSignature);
-    const hiddenResults = await codeRunner.runCode(code, language, hiddenTests, activeQuestion.functionSignature);
-
-    const totalSample = sampleTests.length;
-    const passedSample = sampleResults.summary.passed;
-    const totalHidden = hiddenTests.length;
-    const passedHidden = hiddenResults.summary.passed;
-    const overallPassRate = (passedSample + passedHidden) / (totalSample + totalHidden);
-
-    const runSummary = { totalSample, passedSample, totalHidden, passedHidden, overallPassRate };
-
-    session.codingAttempts.push({
-      questionIndex,
-      code,
-      language,
-      action: "submit",
-      sampleTestSummary: { passed: passedSample, total: totalSample }
+    const questionIndex = session.currentQuestionIndex;
+    const question = activeQuestion.problemStatement || session.currentQuestionText;
+    const review = await aiService.scoreAnswer({
+      question, answer: code, config, isCode: true
     });
-
-    // 2. AI Code Review
-    const codeReview = await aiService.reviewCode({
-      questionObj: activeQuestion,
-      code,
-      language,
-      config,
-      sampleResults,
-      hiddenResults,
-      summary: runSummary
-    });
-
     const answerObj = {
-      questionIndex,
-      question,
-      answerType: "coding",
-      type: "coding",
-      code,
-      language,
-      codeReview,
-      sampleTestResults: sampleResults.results,
-      hiddenTestSummary: { passed: passedHidden, total: totalHidden },
-      score: codeReview.codeScore,
-      problemSolvingScore: codeReview.codeScore,
-      technicalScore: codeReview.codeScore,
+      historyIndex: session.conversationHistory.length,
+      questionIndex, question, answerType: 'coding', type: 'coding', language, code,
+      score: review.score, technicalScore: review.technicalScore,
+      problemSolvingScore: review.problemSolvingScore, label: review.label,
+      feedback: 'Static review (code was not executed). ' + review.feedback,
+      improvements: review.improvements, redFlags: review.redFlags,
       timestamps: { answerCompletedAt: new Date() }
     };
     session.answers.push(answerObj);
-
-    session.conversationHistory.push({
-      role: "user",
-      type: "code_submission",
-      message: `Submitted ${language} code. Pass Rate: ${(overallPassRate*100).toFixed(0)}%`
-    });
-
-    session.conversationHistory.push({
-      role: "ai",
-      type: "code_review",
-      message: codeReview.codeFeedback
-    });
+    session.codingAttempts.push({ questionIndex, code, language, action: 'submit' });
+    session.conversationHistory.push(
+      { role: 'user', type: 'code_submission', message: 'Submitted Python for static review' },
+      { role: 'ai', type: 'code_review', message: answerObj.feedback }
+    );
 
     // 3. Generate Next Question
     let nextQ = await aiService.generateNextQuestion({
@@ -639,6 +520,7 @@ const submitCode = async (req, res) => {
     nextQ = await validateGeneratedQuestion(config, nextQ, session);
 
     session.questions.push(nextQ.question);
+    session.dialogueState.partialAnswer = "";
     session.currentQuestionIndex += 1;
     session.currentQuestionText = nextQ.question;
     session.dialogueState.currentStage = nextQ.interviewStage || session.dialogueState.currentStage;
@@ -648,37 +530,12 @@ const submitCode = async (req, res) => {
       session.dialogueState.currentStage = 'wrap_up';
     }
     
-    if (nextQ.shouldOpenCodeEditor) {
-      session.dialogueState.activeCodingQuestion = nextQ;
-    }
+    session.dialogueState.activeCodingQuestion = nextQ.shouldOpenCodeEditor ? nextQ : null;
 
     await session.save();
 
-    // ── Fire-and-forget coding result email ──
-    User.findById(userId).select('name email').lean()
-      .then(user => { if (user) sendCodingResultEmail(user, session.toObject ? session.toObject() : session, answerObj); })
-      .catch(err => console.error('[Email] Failed to fetch user for coding result email:', err.message));
-
-    const fallbackString = `Your solution passed ${passedSample} out of ${totalSample} sample tests and ${passedHidden} out of ${totalHidden} hidden tests. Score: ${codeReview.codeScore} out of 10.`;
-    const spokenSummary = codeReview.spokenSummary || fallbackString;
-    
-    console.log("[submitCode] spokenSummary:", spokenSummary);
-    console.log("[submitCode] response being sent:", { codeScore: codeReview.codeScore, passedSample, passedHidden });
-
-    res.status(200).json({
-      action: "scored",
-      reply: codeReview.codeFeedback,
-      spokenSummary: spokenSummary,
-      shouldContinueInterview: true,
-      nextAction: "continue_to_next_question",
-      currentQuestion: question,
-      nextQuestion: nextQ,
-      scoreResult: null,
-      codeReview,
-      shouldAdvance: true,
-      sessionEnded: false,
-      finalSummary: null
-    });
+    res.json({ action: "scored", reply: answerObj.feedback, nextQuestion: nextQ,
+      scoreResult: answerObj, shouldAdvance: true, sessionEnded: false });
   } catch (error) {
     console.error('Submit Code Error:', error);
     res.status(500).json({ message: 'Server error while reviewing code' });
@@ -697,8 +554,9 @@ const recordMonitorEvent = async (req, res) => {
     const session = await Session.findOne({ _id: sessionId, userId });
     if (!session) return res.status(404).json({ message: 'Session not found' });
 
+    if (!session.monitoringEnabled || session.status !== "in_progress") return res.sendStatus(409);
     if (type === "tab_switch") {
-      session.tabSwitchWarnings = count || ((session.tabSwitchWarnings || 0) + 1);
+      session.tabSwitchWarnings = (session.tabSwitchWarnings || 0) + 1;
       session.tabSwitchTimestamps.push(Date.now());
     } else {
       session.violationEvents.push({ type, questionIndex, note, timestamp: Date.now() });
@@ -720,14 +578,13 @@ const terminateSession = async (req, res) => {
 
     const session = await Session.findOne({ _id: sessionId, userId });
     if (!session) return res.status(404).json({ message: 'Session not found' });
+    if (session.status !== "in_progress") return res.json({ session, finalSummary: summarize(session) });
 
     session.status = "terminated";
     session.terminationReason = reason || "Terminated by system";
     session.terminatedReason = reason || "Terminated by system";
 
-    let totalScore = 0, count = 0;
-    session.answers.forEach(a => { if (a.score) { totalScore += a.score; count++; } });
-    if (count > 0) session.overallAverageScore = Number((totalScore / count).toFixed(1));
+    const finalSummary = summarize(session);
 
     await session.save();
 
@@ -749,12 +606,11 @@ const finishSession = async (req, res) => {
 
     const session = await Session.findOne({ _id: sessionId, userId });
     if (!session) return res.status(404).json({ message: 'Session not found' });
+    if (session.status !== "in_progress") return res.json({ session, finalSummary: summarize(session) });
 
     session.status = "completed";
 
-    let totalScore = 0, count = 0;
-    session.answers.forEach(a => { if (a.score) { totalScore += a.score; count++; } });
-    if (count > 0) session.overallAverageScore = Number((totalScore / count).toFixed(1));
+    const finalSummary = summarize(session);
 
     await session.save();
 
@@ -763,7 +619,7 @@ const finishSession = async (req, res) => {
       .then(user => { if (user) sendSessionCompleteEmail(user, session.toObject ? session.toObject() : session); })
       .catch(err => console.error('[Email] Failed to fetch user for finish session email:', err.message));
 
-    res.status(200).json({ session });
+    res.status(200).json({ session, finalSummary });
   } catch (error) {
     console.error('Finish Session Error:', error);
     res.status(500).json({ message: 'Server error' });
@@ -773,7 +629,8 @@ const finishSession = async (req, res) => {
 const getSessions = async (req, res) => {
   try {
     const userId = req.user.userId;
-    const sessions = await Session.find({ userId }).sort({ createdAt: -1 });
+    const sessions = await Session.find({ userId }).select('jobRole createdAt interviewMode difficulty interviewStyle status overallAverageScore jobDescriptionText').sort({ createdAt: -1 }).lean();
+    for (const row of sessions) row.jobDescriptionText = Boolean(row.jobDescriptionText);
     res.status(200).json({ sessions });
   } catch (error) {
     res.status(500).json({ message: 'Server error' });

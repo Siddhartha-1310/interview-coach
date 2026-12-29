@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import api from '../services/api';
 import { getAudioStream, getRecorderConfig, normalizeTranscript } from '../utils/audioRecording';
 
@@ -232,10 +232,7 @@ const PreJoinScreen = ({
     }
   };
 
-  const isReady =
-    micStatus === 'ok' &&
-    (!monitoringEnabled || camStatus === 'ok') &&
-    !!selectedVoice;
+  const isReady = !monitoringEnabled || camStatus === "ok";
 
   return (
     <div className="pre-join-screen">
@@ -291,7 +288,7 @@ const PreJoinScreen = ({
               <li>
                 <span>Voice (TTS)</span>
                 <span className={selectedVoice ? 'status-ok' : 'status-err'}>
-                  {selectedVoice ? `Ready: ${selectedVoice.name}` : 'Loading...'}
+                  {selectedVoice ? `Ready: ${selectedVoice.name}` : 'Text captions available'}
                 </span>
               </li>
             </ul>

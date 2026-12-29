@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useState, useEffect } from 'react';
+import { useAuth } from '../context/useAuth';
 import { useNavigate } from 'react-router-dom';
 import { jwtDecode } from "jwt-decode";
 import api from '../services/api';
@@ -13,7 +13,7 @@ const Dashboard = () => {
   
   let email = '';
   if (token) {
-    try { email = jwtDecode(token).email; } catch(e) {}
+    try { email = jwtDecode(token).email; } catch { email = ''; }
   }
 
   // Resume states
@@ -41,17 +41,12 @@ const Dashboard = () => {
   // History states
   const [sessions, setSessions] = useState([]);
   const [selectedSession, setSelectedSession] = useState(null);
-  const [stats, setStats] = useState({ total: 0, avgScore: 0, lastDate: null });
+  const [stats, setStats] = useState({ total: 0, avgScore: null, lastDate: null });
 
   // AI Summary
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
   const [aiSummary, setAiSummary] = useState(null);
   const [summaryError, setSummaryError] = useState('');
-
-  useEffect(() => {
-    fetchSessions();
-    fetchLatestResume();
-  }, []);
 
   const fetchSessions = async () => {
     try {
@@ -63,14 +58,14 @@ const Dashboard = () => {
         let totalScore = 0;
         let count = 0;
         data.forEach(s => {
-          if (s.overallAverageScore) {
+          if (Number.isFinite(s.overallAverageScore)) {
             totalScore += s.overallAverageScore;
             count++;
           }
         });
         setStats({
           total: data.length,
-          avgScore: count > 0 ? (totalScore / count).toFixed(1) : 0,
+          avgScore: count > 0 ? (totalScore / count).toFixed(1) : null,
           lastDate: new Date(data[0].createdAt).toLocaleDateString()
         });
       }
@@ -94,6 +89,17 @@ const Dashboard = () => {
       setShowUploadForm(true);
     }
   };
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) {
+        fetchSessions();
+        fetchLatestResume();
+      }
+    });
+    return () => { active = false; };
+  }, []);
 
   const handleLogout = () => {
     logout();
@@ -196,7 +202,7 @@ const Dashboard = () => {
   };
 
   const getScoreBadgeClass = (score) => {
-    if (!score || score === 'N/A') return '';
+    if (score == null || score === 'N/A') return '';
     if (score >= 8) return 'badge-green';
     if (score >= 5) return 'badge-yellow';
     return 'badge-red';
@@ -225,7 +231,7 @@ const Dashboard = () => {
         <div className="stat-card">
           <h3>Average Score</h3>
           <div className="stat-value" style={{ color: stats.avgScore >= 8 ? '#10b981' : stats.avgScore >= 5 ? '#f59e0b' : '#ef4444' }}>
-            {stats.avgScore} / 10
+            {stats.avgScore == null ? 'Unscored' : stats.avgScore + ' / 10'}
           </div>
         </div>
         <div className="stat-card">
@@ -430,7 +436,7 @@ const Dashboard = () => {
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           {sessions.map(session => {
             const date = new Date(session.createdAt).toLocaleDateString();
-            const avgScore = session.overallAverageScore || 'N/A';
+            const avgScore = session.overallAverageScore ?? 'N/A';
             
             return (
               <div key={session._id} className="history-item" onClick={() => fetchSessionDetails(session._id)}>
@@ -482,7 +488,7 @@ const Dashboard = () => {
             </div>
             <div style={{ textAlign: 'right' }}>
               <div className={`badge ${getScoreBadgeClass(selectedSession.overallAverageScore)}`} style={{ fontSize: '1.2rem', padding: '10px 20px', marginBottom: '10px', display: 'inline-block' }}>
-                {selectedSession.overallAverageScore ? `${selectedSession.overallAverageScore}/10` : 'N/A'}
+                {selectedSession.overallAverageScore != null ? `${selectedSession.overallAverageScore}/10` : 'N/A'}
               </div>
               {selectedSession.overallLabel && (
                 <div style={{ fontSize: '0.9rem', color: '#60a5fa', marginBottom: '5px' }}>{selectedSession.overallLabel}</div>
@@ -493,19 +499,19 @@ const Dashboard = () => {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px', marginTop: '15px' }}>
              <div style={{background: 'rgba(0,0,0,0.2)', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
                <div style={{fontSize:'0.8rem', color: '#8b949e'}}>Tech</div>
-               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallTechnicalScore || '-'}</div>
+               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallTechnicalScore ?? '-'}</div>
              </div>
              <div style={{background: 'rgba(0,0,0,0.2)', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
                <div style={{fontSize:'0.8rem', color: '#8b949e'}}>Comms</div>
-               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallCommunicationScore || '-'}</div>
+               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallCommunicationScore ?? '-'}</div>
              </div>
              <div style={{background: 'rgba(0,0,0,0.2)', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
                <div style={{fontSize:'0.8rem', color: '#8b949e'}}>Behav</div>
-               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallBehavioralScore || '-'}</div>
+               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallBehavioralScore ?? '-'}</div>
              </div>
              <div style={{background: 'rgba(0,0,0,0.2)', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
                <div style={{fontSize:'0.8rem', color: '#8b949e'}}>Prob Solv</div>
-               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallProblemSolvingScore || '-'}</div>
+               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallProblemSolvingScore ?? '-'}</div>
              </div>
           </div>
 
@@ -527,8 +533,9 @@ const Dashboard = () => {
                 const isSystem = turn.role === 'system';
                 
                 // Match this turn to an answer record if possible
-                const matchingAnswer = selectedSession.answers?.find(a => 
-                  a.rawTranscript === turn.message || a.answer === turn.message || (a.code && turn.type === 'code_submission')
+                const matchingAnswer = turn.role === 'user' && selectedSession.answers?.find(a =>
+                  a.historyIndex != null ? a.historyIndex === idx :
+                    a.rawTranscript === turn.message || a.answer === turn.message || (a.code && turn.type === 'code_submission')
                 );
 
                 return (
@@ -546,14 +553,14 @@ const Dashboard = () => {
                       )}
 
                       {/* Show deep feedback if this was a scored turn */}
-                      {matchingAnswer?.score && !isAi && (
+                      {matchingAnswer?.score != null && !isAi && (
                         <div className="scored-answer-box">
                           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
                             <strong style={{color: '#60a5fa'}}>Evaluation</strong>
                             <span className={`badge ${getScoreBadgeClass(matchingAnswer.score)}`}>{matchingAnswer.score}/10</span>
                           </div>
                           
-                          {matchingAnswer.type === 'coding' && matchingAnswer.codeReview && (
+                          {matchingAnswer.type === 'coding' && matchingAnswer.codeReview?.passed != null && (
                             <div style={{fontSize:'0.85rem', marginBottom:'10px'}}>
                               <strong>Passed:</strong> {matchingAnswer.codeReview.passed ? 'Yes' : 'No'}<br/>
                               <strong>Correctness:</strong> {matchingAnswer.codeReview.correctness}<br/>
