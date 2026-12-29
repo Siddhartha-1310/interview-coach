@@ -1,4 +1,3 @@
-import React from 'react';
 
 const GapAnalysisCard = ({ analysis }) => {
   if (!analysis) return null;

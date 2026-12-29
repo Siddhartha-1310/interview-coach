@@ -1,11 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import Editor from '@monaco-editor/react';
 
-const CodeEditor = ({ questionObj, onRun, onSubmit, onClose }) => {
+const CodeEditor = ({ questionObj, onSubmit, onClose }) => {
   const [currentCode, setCurrentCode] = useState(questionObj?.boilerplate || '# Write your Python solution here\n\n');
   const [runResults, setRunResults] = useState(null);
   const [submitResults, setSubmitResults] = useState(null);
-  const [isRunning, setIsRunning] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showToast, setShowToast] = useState(false);
 
@@ -29,28 +28,9 @@ const CodeEditor = ({ questionObj, onRun, onSubmit, onClose }) => {
     });
   };
 
-  useEffect(() => {
-    if (questionObj?.boilerplate) {
-      setCurrentCode(questionObj.boilerplate);
-    }
-  }, [questionObj]);
 
   const handleEditorChange = (value) => {
     setCurrentCode(value || '');
-  };
-
-  const handleRun = async () => {
-    setIsRunning(true);
-    setRunResults(null);
-    setSubmitResults(null);
-    try {
-      const result = await onRun(currentCode, questionObj.codingLanguage || 'python');
-      setRunResults(result);
-    } catch (e) {
-      setRunResults({ error: e.message });
-    } finally {
-      setIsRunning(false);
-    }
   };
 
   const handleSubmit = async () => {
@@ -67,113 +47,6 @@ const CodeEditor = ({ questionObj, onRun, onSubmit, onClose }) => {
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const renderTestResults = (results, summary) => {
-    if (!results || !summary) return null;
-    return (
-      <div className="console-results">
-        <div className="console-summary">
-          {summary.errorMessage ? (
-            <span style={{color: '#ef4444'}}>Error: {summary.errorMessage}</span>
-          ) : summary.runtimeError ? (
-            <span style={{color: '#ef4444'}}>Runtime Error occurred</span>
-          ) : summary.timedOut ? (
-            <span style={{color: '#f59e0b'}}>Timeout Exceeded (5s)</span>
-          ) : (
-            <span style={{color: summary.passed === summary.total ? '#10b981' : '#f59e0b'}}>
-              Passed {summary.passed} / {summary.total} Sample Tests
-            </span>
-          )}
-        </div>
-        <div className="test-results-list">
-          {results.map((res, i) => (
-            <div key={res.id || i} className={`test-result-item ${res.passed ? 'passed' : res.error ? 'error' : 'failed'}`}>
-              <div>
-                <strong>Test {i+1}:</strong>{' '}
-                {res.passed ? '✅ Passed' : res.error ? (res.timedOut ? '⏳ Timed Out' : '⚠️ Error') : '❌ Failed'}
-              </div>
-              {res.error ? (
-                <pre className="error-trace">{res.error}</pre>
-              ) : (
-                <>
-                  <div className="res-row"><span>Input:</span> <code>{res.input}</code></div>
-                  {!res.passed && (
-                    <>
-                      <div className="res-row"><span>Expected:</span> <code>{res.expectedOutput}</code></div>
-                      <div className="res-row"><span>Actual:</span> <code>{res.actualOutput || "None"}</code></div>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  };
-
-  const renderSubmitResults = () => {
-    if (!submitResults || !submitResults.codeReview) return null;
-    const { codeReview, scoreResult } = submitResults;
-    // scoreResult might be null if we returned it flattened, let's use codeReview directly
-    // Wait, interview.controller.js submitCode returns:
-    // { action: "scored", reply: "...", spokenSummary: "...", codeReview: {...} }
-    // Inside codeReview we have: passedSampleTests, passedHiddenTests, etc.
-    
-    return (
-      <div className="console-results">
-        <div style={{ display: 'flex', gap: '16px', marginBottom: '16px', flexWrap: 'wrap' }}>
-          <div className="stat-card" style={{ padding: '12px', flex: 1, minWidth: '150px' }}>
-            <div style={{ fontSize: '12px', color: '#8b949e' }}>Sample Tests</div>
-            <div style={{ fontSize: '18px', fontWeight: 'bold', color: codeReview.passedSampleTests === codeReview.totalSampleTests ? '#10b981' : '#f59e0b' }}>
-              {codeReview.passedSampleTests} / {codeReview.totalSampleTests}
-            </div>
-          </div>
-          <div className="stat-card" style={{ padding: '12px', flex: 1, minWidth: '150px' }}>
-            <div style={{ fontSize: '12px', color: '#8b949e' }}>Hidden Tests</div>
-            <div style={{ fontSize: '18px', fontWeight: 'bold', color: codeReview.passedHiddenTests === codeReview.totalHiddenTests ? '#10b981' : '#f59e0b' }}>
-              {codeReview.passedHiddenTests} / {codeReview.totalHiddenTests}
-            </div>
-          </div>
-          <div className="stat-card" style={{ padding: '12px', flex: 1, minWidth: '150px' }}>
-            <div style={{ fontSize: '12px', color: '#8b949e' }}>Score</div>
-            <div style={{ fontSize: '18px', fontWeight: 'bold', color: '#3b82f6' }}>
-              {codeReview.codeScore} / 10
-            </div>
-          </div>
-        </div>
-
-        {codeReview.codeReview && (
-          <div className="review-sections" style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {codeReview.codeReview.strengths?.length > 0 && (
-              <div style={{ background: 'rgba(16,185,129,0.1)', padding: '12px', borderRadius: '8px', border: '1px solid rgba(16,185,129,0.2)' }}>
-                <h4 style={{ color: '#10b981', margin: '0 0 8px 0' }}>Strengths</h4>
-                <ul style={{ margin: 0, paddingLeft: '20px' }}>{codeReview.codeReview.strengths.map((s,i)=><li key={i}>{s}</li>)}</ul>
-              </div>
-            )}
-            {codeReview.codeReview.weaknesses?.length > 0 && (
-              <div style={{ background: 'rgba(239,68,68,0.1)', padding: '12px', borderRadius: '8px', border: '1px solid rgba(239,68,68,0.2)' }}>
-                <h4 style={{ color: '#ef4444', margin: '0 0 8px 0' }}>Weaknesses</h4>
-                <ul style={{ margin: 0, paddingLeft: '20px' }}>{codeReview.codeReview.weaknesses.map((s,i)=><li key={i}>{s}</li>)}</ul>
-              </div>
-            )}
-            {codeReview.codeReview.edgeCaseIssues?.length > 0 && (
-              <div style={{ background: 'rgba(245,158,11,0.1)', padding: '12px', borderRadius: '8px', border: '1px solid rgba(245,158,11,0.2)' }}>
-                <h4 style={{ color: '#f59e0b', margin: '0 0 8px 0' }}>Edge Case Issues</h4>
-                <ul style={{ margin: 0, paddingLeft: '20px' }}>{codeReview.codeReview.edgeCaseIssues.map((s,i)=><li key={i}>{s}</li>)}</ul>
-              </div>
-            )}
-            {codeReview.codeReview.optimizationSuggestions?.length > 0 && (
-              <div style={{ background: 'rgba(59,130,246,0.1)', padding: '12px', borderRadius: '8px', border: '1px solid rgba(59,130,246,0.2)' }}>
-                <h4 style={{ color: '#3b82f6', margin: '0 0 8px 0' }}>Optimization Suggestions</h4>
-                <ul style={{ margin: 0, paddingLeft: '20px' }}>{codeReview.codeReview.optimizationSuggestions.map((s,i)=><li key={i}>{s}</li>)}</ul>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
   };
 
   return (
@@ -229,11 +102,6 @@ const CodeEditor = ({ questionObj, onRun, onSubmit, onClose }) => {
                 ))}
               </div>
             )}
-            {questionObj?.hiddenTestCases && questionObj.hiddenTestCases.length > 0 && (
-              <div className="hidden-tests-indicator" style={{ marginTop: '15px', padding: '10px', background: 'rgba(245, 158, 11, 0.1)', borderRadius: '8px', border: '1px solid #f59e0b', fontSize: '0.85rem' }}>
-                <span style={{ color: '#f59e0b', fontWeight: 'bold' }}>⚠️ Hidden Tests:</span> There are {questionObj.hiddenTestCases.length} hidden test cases that will be evaluated upon submission.
-              </div>
-            )}
           </div>
         </div>
 
@@ -244,20 +112,13 @@ const CodeEditor = ({ questionObj, onRun, onSubmit, onClose }) => {
               <span>Editor ({questionObj?.codingLanguage || 'python'})</span>
               <div style={{ display: 'flex', gap: '10px' }}>
                 <button 
-                  onClick={handleRun} 
-                  disabled={isRunning || isSubmitting}
-                  className="btn-run"
-                >
-                  {isRunning ? "Running..." : "Run Code"}
-                </button>
-                <button 
                   onClick={handleSubmit} 
-                  disabled={isRunning || isSubmitting}
+                  disabled={isSubmitting || !!submitResults || !currentCode.trim()}
                   className="btn-submit"
                 >
                   {isSubmitting ? "Submitting..." : "Submit Code"}
                 </button>
-                <button onClick={onClose} className="btn-close-editor">X</button>
+                <button disabled={isSubmitting || !!submitResults} aria-label="Close editor" onClick={onClose} className="btn-close-editor">X</button>
               </div>
             </div>
             <div className="editor-container" style={{ position: 'relative' }}>
@@ -288,22 +149,10 @@ const CodeEditor = ({ questionObj, onRun, onSubmit, onClose }) => {
           </div>
 
           <div className="editor-bottom">
-            <div className="panel-header">Console Output</div>
-            <div className="console-content">
-              {isRunning && <div className="console-loading">Running tests...</div>}
-              {isSubmitting && <div className="console-loading">Submitting code & generating AI review...</div>}
-              {!isRunning && !isSubmitting && !runResults && !submitResults && <div className="console-empty">Run code or submit to see results here.</div>}
-              
-              {!isRunning && runResults && runResults.error && !runResults.results && (
-                <div className="console-error">
-                  <strong>Execution Error:</strong>
-                  <pre>{runResults.error}</pre>
-                </div>
-              )}
-              
-              {!isRunning && runResults && runResults.results && renderTestResults(runResults.results, runResults.summary)}
-              
-              {!isSubmitting && submitResults && renderSubmitResults()}
+            <div className="panel-header">Static AI review</div>
+            <div className="console-content" aria-live="polite">
+              {runResults?.error || submitResults?.reply || (isSubmitting ? 'Reviewing…' :
+                'Submit for feedback on logic, complexity and edge cases. Code will not be executed.')}
             </div>
           </div>
         </div>

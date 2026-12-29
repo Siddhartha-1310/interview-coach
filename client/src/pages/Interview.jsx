@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useEffectEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import api from '../services/api';
+import api, { getConnection } from '../services/api';
 import { useFaceMonitor } from '../hooks/useFaceMonitor';
 import CodeEditor from '../components/CodeEditor';
 import PreJoinScreen from '../components/PreJoinScreen';
@@ -8,6 +8,7 @@ import { getAudioStream, getRecorderConfig, normalizeTranscript } from '../utils
 import './Interview.css';
 
 const Interview = () => {
+  const audioEnabled = Boolean(getConnection()?.audio);
   const location = useLocation();
   const navigate = useNavigate();
   const sessionData = location.state?.sessionData || {};
@@ -22,10 +23,11 @@ const Interview = () => {
   const [currentQuestion, setCurrentQuestion] = useState(openingQuestion);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [alexCaption, setAlexCaption] = useState('');
+  const [draft, setDraft] = useState("");
   const [userCaption, setUserCaption] = useState('');
   const [codeQuestion, setCodeQuestion] = useState(null);
   const [sessionEnded, setSessionEnded] = useState(false);
-  const [violations, setViolations] = useState(0);
+  const [, setViolations] = useState(0);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [finalSummary, setFinalSummary] = useState(null);
 
@@ -59,57 +61,6 @@ const Interview = () => {
     return () => clearInterval(timer);
   }, [callState]);
 
-  // Tab switch detection
-  useEffect(() => {
-    if (callState === 'pre_join' || callState === 'completed' || callState === 'terminated') return;
-
-    const handleFocusLoss = () => {
-      setTabSwitchCount(prev => {
-        const newCount = prev + 1;
-        
-        api.post('/interview/monitor', { 
-          sessionId, 
-          type: "tab_switch", 
-          note: "Tab switched", 
-          count: newCount,
-          questionIndex: currentQuestionIndex 
-        }).catch(e => console.error(e));
-        
-        if (newCount >= 6) {
-           handleEndInterview("terminated", "Due to multiple tab switches, this interview has been terminated.");
-        } else {
-           setShowWarningOverlay(true);
-           setCallState('ai_speaking');
-           speakAloud(`I noticed you switched away. Please stay focused on the interview.`, () => {
-             setCallState('candidate_turn');
-           });
-        }
-        return newCount;
-      });
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        if (pendingTabSwitchRef.current) clearTimeout(pendingTabSwitchRef.current);
-        pendingTabSwitchRef.current = setTimeout(handleFocusLoss, 500);
-      }
-    };
-
-    const handleWindowBlur = () => {
-      if (pendingTabSwitchRef.current) clearTimeout(pendingTabSwitchRef.current);
-      pendingTabSwitchRef.current = setTimeout(handleFocusLoss, 500);
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('blur', handleWindowBlur);
-
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('blur', handleWindowBlur);
-      if (pendingTabSwitchRef.current) clearTimeout(pendingTabSwitchRef.current);
-    };
-  }, [callState, sessionId, currentQuestionIndex]);
-
   const formatTime = (seconds) => {
     const m = Math.floor(seconds / 60);
     const s = seconds % 60;
@@ -122,6 +73,16 @@ const Interview = () => {
       navigate('/dashboard');
     }
   }, [location.state, navigate]);
+
+  const handleStopSpeech = () => {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (pendingSpeechTimeoutRef.current) clearTimeout(pendingSpeechTimeoutRef.current);
+    isAiSpeakingRef.current = false;
+    window._activeUtterance = null;
+    setAlexCaption('');
+  };
 
   // Voice Initialization
   useEffect(() => {
@@ -142,21 +103,12 @@ const Interview = () => {
     loadVoices();
     window.speechSynthesis.onvoiceschanged = loadVoices;
     
-    return () => handleStopSpeech();
+    return () => { window.speechSynthesis.onvoiceschanged = null; handleStopSpeech(); };
   }, []);
-
-  const handleStopSpeech = () => {
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    if (pendingSpeechTimeoutRef.current) clearTimeout(pendingSpeechTimeoutRef.current);
-    isAiSpeakingRef.current = false;
-    window._activeUtterance = null;
-    setAlexCaption('');
-  };
 
   const speakAloud = useCallback((text, onEnd) => {
     if (!('speechSynthesis' in window) || !selectedVoice || isRecordingRef.current) {
+      setAlexCaption(text);
       if (onEnd) onEnd();
       return;
     }
@@ -167,7 +119,7 @@ const Interview = () => {
       if (isRecordingRef.current) return; // double check
 
       isAiSpeakingRef.current = true;
-      const sentences = text.split(/(?<=\. |\? |\! )/).filter(s => s.trim().length > 0);
+      const sentences = text.split(/(?<=\. |\? |! )/).filter(s => s.trim().length > 0);
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.voice = selectedVoice;
       utterance.rate = 0.96;
@@ -187,29 +139,40 @@ const Interview = () => {
       };
 
       utterance.onend = () => {
+        if (window._activeUtterance !== utterance) return;
         isAiSpeakingRef.current = false;
         setAlexCaption('');
         window._activeUtterance = null;
         if (onEnd && !isRecordingRef.current) onEnd();
       };
 
-      utterance.onerror = () => {
-        isAiSpeakingRef.current = false;
-      }
-
+      utterance.onerror = utterance.onend;
       window._activeUtterance = utterance;
       window.speechSynthesis.speak(utterance);
     }, 150);
   }, [selectedVoice]);
 
+  const discardRecording = useCallback(() => {
+    clearTimeout(autoStopTimeoutRef.current);
+    const recorder = mediaRecorderRef.current;
+    if (recorder) {
+      recorder.onstop = null;
+      if (recorder.state === 'recording') recorder.stop();
+      recorder.stream.getTracks().forEach(track => track.stop());
+    }
+    isRecordingRef.current = false;
+  }, []);
+  useEffect(() => discardRecording, [discardRecording]);
+
   // Face Monitoring Hook
-  const { monitorStatus, streamReady, permissionError, stopMonitoring, pauseMonitoring, resumeMonitoring } = useFaceMonitor({
+  const { streamReady, permissionError, stopMonitoring } = useFaceMonitor({
     videoRef,
     enabled: monitoringEnabled && !sessionEnded && callState !== 'terminated' && callState !== 'pre_join',
     onViolation: async (type, note) => {
+      if (!['candidate_turn', 'recording', 'ai_speaking'].includes(callState)) return;
       handleStopSpeech();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-        mediaRecorderRef.current.stop();
+        discardRecording();
       }
       
       setCallState('paused');
@@ -226,23 +189,15 @@ const Interview = () => {
     }
   });
 
-  useEffect(() => {
-    if (callState === 'coding_question_open' || callState === 'code_submitted_reviewing') {
-      if (pauseMonitoring) pauseMonitoring();
-    } else if (callState !== 'pre_join' && callState !== 'paused' && !sessionEnded) {
-      if (resumeMonitoring) resumeMonitoring();
-    }
-  }, [callState, pauseMonitoring, resumeMonitoring, sessionEnded]);
-
   const handleJoinInterview = () => {
     setCallState('intro');
   };
 
   // Initial Intro Sequence
   useEffect(() => {
-    if (callState === 'intro' && openingQuestion && interviewInsights && selectedVoice && !isAiSpeakingRef.current) {
+    if (callState === 'intro' && openingQuestion && !isAiSpeakingRef.current) {
       setCallState('ai_speaking');
-      const introText = `Hi, I'm Alex. I'll be your interviewer today for the ${jobRole} role. I've reviewed your resume. I see ${interviewInsights.candidateSummary}. Let's start with your introduction.`;
+      const introText = `Hi, I’m Alex. ${openingQuestion}`;
       speakAloud(introText, () => {
         if (!isRecordingRef.current) setCallState('candidate_turn');
       });
@@ -261,14 +216,6 @@ const Interview = () => {
       return;
     }
 
-    // Force Code Editor keyword check on frontend
-    const codeKeywords = ["open editor", "open code editor", "let me code", "i want to code", "show editor", "give me editor"];
-    if (codeQuestion && codeKeywords.some(kw => transcriptText.toLowerCase().includes(kw))) {
-      handleStopSpeech();
-      setCallState('coding_question_open');
-      return;
-    }
-
     isSubmittingTurnRef.current = true;
     setCallState('processing');
     setUserCaption(transcriptText);
@@ -276,60 +223,34 @@ const Interview = () => {
     try {
       const res = await api.post('/interview/process-turn', {
         sessionId,
+        questionIndex: currentQuestionIndex,
         transcript: transcriptText
       });
 
       const data = res.data;
       
+      setDraft('');
       if (data.sessionEnded) {
         setFinalSummary(data.finalSummary);
-        handleEndInterview("completed", data.reply);
-        isSubmittingTurnRef.current = false;
+        handleEndInterview("saved", data.reply);
         return;
       }
-
-      if (data.action === "open_code_editor" || data.action === "coding") {
-        setCodeQuestion({
-          question: data.nextQuestion?.question || data.currentQuestion,
-          language: data.nextQuestion?.codingLanguage || 'python',
-          boilerplate: data.nextQuestion?.boilerplate || ''
-        });
+      const next = data.nextQuestion;
+      if (data.shouldAdvance && next) {
+        setCurrentQuestion(next.question);
+        setCurrentQuestionIndex(prev => prev + 1);
+        setCodeQuestion(next.shouldOpenCodeEditor ? next : null);
+      }
+      if (next?.shouldOpenCodeEditor) {
+        setCodeQuestion(next);
         setCallState('coding_question_open');
-        isSubmittingTurnRef.current = false;
         return;
       }
-
       setCallState('ai_speaking');
-      speakAloud(data.reply, () => {
-        if (data.shouldAdvance && data.nextQuestion) {
-          setCurrentQuestion(data.nextQuestion.question);
-          setCurrentQuestionIndex(prev => prev + 1);
-          
-          if (data.nextQuestion.isCodingQuestion) {
-            setCodeQuestion({
-              question: data.nextQuestion.question,
-              language: data.nextQuestion.codingLanguage,
-              boilerplate: data.nextQuestion.boilerplate
-            });
-            // Let them answer by voice OR click the Open Editor button
-            setCallState('ai_speaking');
-            speakAloud(data.nextQuestion.question, () => {
-              setCallState('candidate_turn');
-            });
-          } else {
-            setCodeQuestion(null);
-            setCallState('ai_speaking');
-            speakAloud(data.nextQuestion.question, () => {
-              setCallState('candidate_turn');
-            });
-          }
-        } else {
-          setCallState('candidate_turn');
-        }
-      });
-
+      speakAloud([data.reply, next?.question].filter(Boolean).join(' '), () => setCallState('candidate_turn'));
     } catch (err) {
-      console.error(err);
+      setDraft(transcriptText);
+      setUserCaption(err.response?.data?.message || "Could not save. Review and retry.");
       setCallState('candidate_turn');
     } finally {
       isSubmittingTurnRef.current = false;
@@ -344,6 +265,10 @@ const Interview = () => {
 
       try {
         const stream = await getAudioStream();
+        if (!isRecordingRef.current) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
         const { mimeType, extension } = getRecorderConfig();
 
         const mediaRecorder = mimeType
@@ -391,7 +316,7 @@ const Interview = () => {
           } catch (err) {
             console.error(err);
             setCallState('candidate_turn');
-            setUserCaption('Failed to transcribe audio.');
+            setUserCaption(err.response?.data?.message || 'Transcription failed. You can type your answer.');
           }
         };
 
@@ -406,7 +331,8 @@ const Interview = () => {
 
       } catch (err) {
         console.error(err);
-        alert('Microphone access denied or unsupported.');
+        setUserCaption('Microphone unavailable. Type your answer below.');
+        setCallState('candidate_turn');
         isRecordingRef.current = false;
       }
     } else if (callState === 'recording') {
@@ -418,34 +344,53 @@ const Interview = () => {
 
   const handleEndInterview = async (reason = "completed", finalReply = "Thank you. The interview is concluded.") => {
     handleStopSpeech();
+    discardRecording();
     setSessionEnded(true);
     try {
       if (reason === "terminated") {
         await api.post('/interview/terminate', { sessionId, reason: "Policy Violation" });
         setCallState('terminated');
       } else {
-        await api.post('/interview/finish', { sessionId });
+        if (reason !== 'saved') {
+          const { data } = await api.post('/interview/finish', { sessionId });
+          setFinalSummary(data.finalSummary);
+        }
         setCallState('ai_speaking');
         speakAloud(finalReply, () => {
           setCallState('completed');
         });
       }
       if (monitoringEnabled && stopMonitoring) stopMonitoring();
-    } catch (err) { console.error(err); }
-  };
-
-  const handleCodeRun = async (code, language) => {
-    try {
-      const res = await api.post('/interview/run-code', {
-        sessionId,
-        code,
-        language
-      });
-      return res.data.runResults;
-    } catch (err) {
-      throw new Error(err.response?.data?.message || err.message || "Failed to run code");
+    } catch {
+      setSessionEnded(false);
+      setCallState('candidate_turn');
+      setUserCaption('Could not end the interview. Please retry.');
     }
   };
+
+  const terminateForTabs = useEffectEvent(() => handleEndInterview('terminated'));
+  // Tab switch detection
+  useEffect(() => {
+    if (!monitoringEnabled || sessionEnded || callState === 'pre_join') return;
+    const handleVisibilityChange = () => {
+      clearTimeout(pendingTabSwitchRef.current);
+      if (!document.hidden) return;
+      pendingTabSwitchRef.current = setTimeout(() => {
+        if (!document.hidden) return;
+        api.post('/interview/monitor-event', { sessionId, type: 'tab_switch', questionIndex: currentQuestionIndex })
+          .then(({ data }) => {
+            setTabSwitchCount(data.tabSwitchWarnings);
+            if (data.tabSwitchWarnings >= 6) terminateForTabs();
+            else setShowWarningOverlay(true);
+          }).catch(console.error);
+      }, 500);
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearTimeout(pendingTabSwitchRef.current);
+    };
+  }, [monitoringEnabled, sessionEnded, callState, sessionId, currentQuestionIndex]);
 
   const handleCodeSubmit = async (code, language) => {
     if (isSubmittingCodeRef.current) return;
@@ -463,13 +408,7 @@ const Interview = () => {
       
       const data = res.data;
       
-      console.log("[handleCodeSubmit] response:", data);
-      
-      const textToSpeak = data.spokenSummary || data.reply || "Code submitted. Here's your evaluation.";
-      
-      console.log("[handleCodeSubmit] spokenSummary:", textToSpeak);
-      console.log("[speakAloud] called with:", textToSpeak);
-      
+      const textToSpeak = data.reply;
       // We keep the editor open while Alex speaks the feedback
       speakAloud(textToSpeak, () => {
         setCodeQuestion(null);
@@ -497,8 +436,8 @@ const Interview = () => {
       
       return data;
     } catch (err) {
-      console.error(err);
-      setCallState('candidate_turn');
+      setCallState('coding_question_open');
+      throw new Error(err.response?.data?.message || 'Review failed. Please retry.', { cause: err });
     } finally {
       isSubmittingCodeRef.current = false;
     }
@@ -512,6 +451,7 @@ const Interview = () => {
       <PreJoinScreen 
         monitoringEnabled={monitoringEnabled}
         jobRole={jobRole}
+        audioEnabled={audioEnabled}
         onJoin={handleJoinInterview}
         selectedVoice={selectedVoice}
         speakAloud={speakAloud}
@@ -565,7 +505,7 @@ const Interview = () => {
               <div className="bar"></div>
             </div>
           )}
-          {!isCodeMode && <div className="tile__caption-bar">{alexCaption || (isAiActive ? 'Speaking...' : 'Listening...')}</div>}
+          {!isCodeMode && <div className="tile__caption-bar">{alexCaption || currentQuestion}</div>}
         </div>
 
         <div className={`tile ${isUserActive ? 'tile--active-user' : ''} ${isCodeMode ? 'pip-tile' : ''}`}>
@@ -612,7 +552,7 @@ const Interview = () => {
       {isCodeMode && (
         <CodeEditor 
           questionObj={codeQuestion || { question: currentQuestion, codingLanguage: 'python' }}
-          onRun={handleCodeRun}
+          key={currentQuestionIndex}
           onSubmit={handleCodeSubmit}
           onClose={() => setCallState('candidate_turn')}
         />
@@ -624,7 +564,12 @@ const Interview = () => {
           {callState === 'ai_speaking' && "Alex is speaking..."}
           {callState === 'candidate_turn' && (
             <div>
-              Your turn to answer. Click the mic to begin.
+              <form onSubmit={e => { e.preventDefault(); handleProcessTurn(draft); }}>
+                <input aria-label="Typed answer" placeholder={audioEnabled ? "Type your answer or use the mic" : "Type your answer"}
+                  style={{width:'min(65vw, 440px)', padding:10, borderRadius:8}}
+                  value={draft} onChange={e => setDraft(e.target.value)} />
+                <button type="submit" disabled={!draft.trim()} style={{padding:10}}>Send</button>
+              </form>
               {codeQuestion && <div style={{marginTop: '8px', color: '#2dd4bf'}}>Hint: You can answer by voice or open the code editor.</div>}
             </div>
           )}
@@ -654,8 +599,7 @@ const Interview = () => {
             const now = Date.now();
             if (now - repeatDebounceRef.current < 1000) return;
             repeatDebounceRef.current = now;
-            setCallState('processing');
-            handleProcessTurn("Can you repeat the question?");
+            speakAloud(currentQuestion, () => setCallState('candidate_turn'));
           }}
           disabled={!['candidate_turn', 'ai_speaking'].includes(callState)}
           title="Repeat Question"
@@ -666,6 +610,7 @@ const Interview = () => {
         <button 
           className={`control-btn ${['candidate_turn', 'ai_speaking', 'intro'].includes(callState) ? 'control-btn--mic-ready' : ''} ${callState === 'recording' ? 'control-btn--mic-recording' : ''}`}
           style={{ width: '64px', height: '64px', fontSize: '24px' }}
+          hidden={!audioEnabled}
           onClick={handleMicToggle}
           disabled={!['candidate_turn', 'recording', 'ai_speaking', 'intro'].includes(callState)}
           title={callState === 'recording' ? "Stop Recording" : "Start Recording"}
@@ -677,9 +622,10 @@ const Interview = () => {
           className="control-btn"
           onClick={() => {
             setCallState('processing');
+            handleStopSpeech();
             handleProcessTurn("I would like to skip this question.");
           }}
-          disabled={!['candidate_turn', 'recording', 'ai_speaking'].includes(callState)}
+          disabled={!['candidate_turn', 'ai_speaking'].includes(callState)}
           title="Skip Question"
         >
           ⏭️
@@ -688,6 +634,7 @@ const Interview = () => {
         <button 
           className="control-btn control-btn--end"
           onClick={() => handleEndInterview()}
+          disabled={sessionEnded || callState === 'processing' || callState === 'code_submitted_reviewing'}
           title="End Interview"
         >
           ✖
@@ -718,7 +665,7 @@ const Interview = () => {
             {finalSummary && (
               <div style={{ background: '#21262d', padding: '16px', borderRadius: '8px', marginBottom: '24px', color: '#e6edf3' }}>
                 <div><strong>Questions Answered:</strong> {finalSummary.totalAnswered}</div>
-                <div><strong>Average Score:</strong> {finalSummary.overallAverageScore}/10</div>
+                <div><strong>Average Score:</strong> {finalSummary.overallAverageScore == null ? 'Unscored' : finalSummary.overallAverageScore + '/10'}</div>
               </div>
             )}
             <button onClick={() => navigate('/dashboard')} style={{ padding: '12px 24px', background: callState === 'terminated' ? '#ef4444' : '#2dd4bf', color: callState === 'terminated' ? 'white' : '#0d1117', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>

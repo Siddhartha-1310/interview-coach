@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffectEvent, useEffect, useRef, useState } from 'react';
 import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 
 export const useFaceMonitor = ({ videoRef, enabled, onViolation }) => {
@@ -17,7 +17,10 @@ export const useFaceMonitor = ({ videoRef, enabled, onViolation }) => {
   const THRESHOLD_FRAMES = 90; // ~3 seconds at 30fps
   const COOLDOWN_MS = 3000;
 
+  const notify = useEffectEvent((type, note) => onViolation?.(type, note));
   useEffect(() => {
+    if (!enabled) return;
+    let camera;
     let active = true;
 
     const initMonitor = async () => {
@@ -27,6 +30,7 @@ export const useFaceMonitor = ({ videoRef, enabled, onViolation }) => {
           stream.getTracks().forEach(t => t.stop());
           return;
         }
+        camera = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           videoRef.current.play();
@@ -47,6 +51,7 @@ export const useFaceMonitor = ({ videoRef, enabled, onViolation }) => {
           runningMode: "VIDEO"
         });
 
+        if (!active) return detector.close();
         detectorRef.current = detector;
         if (enabled && active) {
           detectLoop();
@@ -101,9 +106,7 @@ export const useFaceMonitor = ({ videoRef, enabled, onViolation }) => {
             }
           } else {
             offCenterFrames.current = 0;
-            if (monitorStatus !== "paused") {
-              setMonitorStatus("ok");
-            }
+            setMonitorStatus("ok");
           }
         }
       }
@@ -116,7 +119,7 @@ export const useFaceMonitor = ({ videoRef, enabled, onViolation }) => {
     const triggerViolation = (type, note) => {
       lastViolationTime.current = Date.now();
       setMonitorStatus("paused");
-      if (onViolation) onViolation(type, note);
+      notify(type, note);
     };
 
     initMonitor();
@@ -124,12 +127,11 @@ export const useFaceMonitor = ({ videoRef, enabled, onViolation }) => {
     return () => {
       active = false;
       if (rafId.current) cancelAnimationFrame(rafId.current);
-      if (videoRef.current && videoRef.current.srcObject) {
-        videoRef.current.srcObject.getTracks().forEach(t => t.stop());
-      }
-      if (detectorRef.current) detectorRef.current.close();
+      camera?.getTracks().forEach(track => track.stop());
+      detectorRef.current?.close();
+      detectorRef.current = null;
     };
-  }, [enabled]); // Re-init not usually needed unless completely destroyed, but kept simple
+  }, [enabled, videoRef]);
 
   const stopMonitoring = () => {
     if (rafId.current) cancelAnimationFrame(rafId.current);

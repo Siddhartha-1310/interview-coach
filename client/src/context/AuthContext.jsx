@@ -1,7 +1,7 @@
-import React, { createContext, useState, useContext } from 'react';
+import { useState } from 'react';
+import { AuthContext } from './useAuth';
 import { setAuthToken } from '../services/api';
 
-const AuthContext = createContext();
 
 export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(null);
@@ -22,5 +22,3 @@ export const AuthProvider = ({ children }) => {
     </AuthContext.Provider>
   );
 };
-
-export const useAuth = () => useContext(AuthContext);

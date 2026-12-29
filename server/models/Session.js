@@ -6,6 +6,7 @@ const answerSchema = new mongoose.Schema({
   answer: String, // processed transcript
   
   // Enhanced tracking
+  historyIndex: Number,
   rawTranscript: String,
   normalizedAnswer: String,
   answerType: {
@@ -96,6 +97,7 @@ const sessionSchema = new mongoose.Schema({
     timestamp: { type: Date, default: Date.now }
   }],
   dialogueState: {
+    partialAnswer: String,
     lastUserIntent: String,
     lastAiAction: String,
     currentStage: String, // e.g. for System Design
@@ -149,6 +151,6 @@ const sessionSchema = new mongoose.Schema({
   finalConclusion: { type: String },
   interviewSummary: { type: String },
   candidateQuestionsAsked: [{ type: String }]
-}, { timestamps: true });
+}, { timestamps: true, optimisticConcurrency: true });
 
 module.exports = mongoose.model('Session', sessionSchema);

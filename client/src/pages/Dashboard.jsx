@@ -1,19 +1,26 @@
-import React, { useState, useEffect } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useState, useEffect } from 'react';
+import { useAuth } from '../context/useAuth';
 import { useNavigate } from 'react-router-dom';
 import { jwtDecode } from "jwt-decode";
-import api from '../services/api';
+import AISettings from '../components/AISettings';
+import api, { getConnection } from '../services/api';
 import GapAnalysisCard from '../components/GapAnalysisCard';
 
 const Dashboard = () => {
   const { token, logout } = useAuth();
   const navigate = useNavigate();
   
+  const [connection, setConnection] = useState(getConnection);
+  const [destination, setDestination] = useState('home');
+  function settings(next = 'home') {
+    setDestination(next);
+    setCurrentView('settings');
+  }
   const [currentView, setCurrentView] = useState('home');
   
   let email = '';
   if (token) {
-    try { email = jwtDecode(token).email; } catch(e) {}
+    try { email = jwtDecode(token).email; } catch { email = ''; }
   }
 
   // Resume states
@@ -41,17 +48,12 @@ const Dashboard = () => {
   // History states
   const [sessions, setSessions] = useState([]);
   const [selectedSession, setSelectedSession] = useState(null);
-  const [stats, setStats] = useState({ total: 0, avgScore: 0, lastDate: null });
+  const [stats, setStats] = useState({ total: 0, avgScore: null, lastDate: null });
 
   // AI Summary
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
   const [aiSummary, setAiSummary] = useState(null);
   const [summaryError, setSummaryError] = useState('');
-
-  useEffect(() => {
-    fetchSessions();
-    fetchLatestResume();
-  }, []);
 
   const fetchSessions = async () => {
     try {
@@ -63,14 +65,14 @@ const Dashboard = () => {
         let totalScore = 0;
         let count = 0;
         data.forEach(s => {
-          if (s.overallAverageScore) {
+          if (Number.isFinite(s.overallAverageScore)) {
             totalScore += s.overallAverageScore;
             count++;
           }
         });
         setStats({
           total: data.length,
-          avgScore: count > 0 ? (totalScore / count).toFixed(1) : 0,
+          avgScore: count > 0 ? (totalScore / count).toFixed(1) : null,
           lastDate: new Date(data[0].createdAt).toLocaleDateString()
         });
       }
@@ -94,6 +96,17 @@ const Dashboard = () => {
       setShowUploadForm(true);
     }
   };
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) {
+        fetchSessions();
+        fetchLatestResume();
+      }
+    });
+    return () => { active = false; };
+  }, []);
 
   const handleLogout = () => {
     logout();
@@ -135,6 +148,7 @@ const Dashboard = () => {
   };
 
   const handleStartInterview = async () => {
+    if (!connection) return settings('new');
     if (!uploadedResumeId) return setSetupError('Please select or upload a resume first.');
     if (!jobRole.trim()) return setSetupError('Please enter a target job role.');
     
@@ -183,6 +197,7 @@ const Dashboard = () => {
   };
 
   const handleGenerateSummary = async () => {
+    if (!connection) return settings('summary');
     setIsGeneratingSummary(true);
     setSummaryError('');
     try {
@@ -196,7 +211,7 @@ const Dashboard = () => {
   };
 
   const getScoreBadgeClass = (score) => {
-    if (!score || score === 'N/A') return '';
+    if (score == null || score === 'N/A') return '';
     if (score >= 8) return 'badge-green';
     if (score >= 5) return 'badge-yellow';
     return 'badge-red';
@@ -213,46 +228,39 @@ const Dashboard = () => {
   };
 
   const renderHome = () => (
-    <div>
-      <h2 style={{ fontSize: '2rem', marginBottom: '10px' }}>Welcome back, {email.split('@')[0]}!</h2>
-      <p style={{ color: 'var(--text-secondary)', marginBottom: '40px' }}>Ready to ace your next interview?</p>
-      
+    <section className="studio">
+      <small className="kicker">Practice studio</small>
+      <h1>Welcome back{email && ', ' + email.split('@')[0]}</h1>
+      <div className="hero">
+        <div>
+          <small className="kicker">{connection ? 'Ready to practice' : 'First step · Connect Groq'}</small>
+          <h2>{connection ? 'Practice for your next role' : 'Set up your AI interviewer'}</h2>
+          <p>{connection ? 'Pick a role, add your résumé and practice by voice or text.' :
+            'Add your Groq key and choose a model. Then start a mock interview tailored to your résumé.'}</p>
+          <button className="btn-primary" onClick={()=>connection ? setCurrentView('new') : settings('new')}>
+            {connection ? 'New interview' : 'Connect Groq'} →
+          </button>
+        </div>
+        <div className="wave" aria-hidden="true">{[12,28,46,25,66,110,74,43,96,145,93,58,32,65,86,39,24,12].map((h,i)=><i key={i} style={{height:h}}/>)}</div>
+      </div>
       <div className="stats-grid">
-        <div className="stat-card">
-          <h3>Total Interviews</h3>
-          <div className="stat-value">{stats.total}</div>
-        </div>
-        <div className="stat-card">
-          <h3>Average Score</h3>
-          <div className="stat-value" style={{ color: stats.avgScore >= 8 ? '#10b981' : stats.avgScore >= 5 ? '#f59e0b' : '#ef4444' }}>
-            {stats.avgScore} / 10
-          </div>
-        </div>
-        <div className="stat-card">
-          <h3>Last Interview</h3>
-          <div className="stat-value" style={{ fontSize: '1.5rem', marginTop: '10px' }}>{stats.lastDate || 'N/A'}</div>
-        </div>
+        {[['Interviews',stats.total],['Average score',stats.avgScore == null ? '—' : stats.avgScore + ' / 10'],['Last practice',stats.lastDate || '—']].map(([name,value])=>(
+          <div key={name} className="stat-card"><h3>{name}</h3><strong>{value}</strong></div>
+        ))}
       </div>
-
-      <div style={{ display: 'flex', gap: '20px', marginTop: '40px' }}>
-        <div style={{ flex: 1, background: 'var(--surface-color)', padding: '40px', borderRadius: '16px', textAlign: 'center', border: '1px solid var(--glass-border)' }}>
-          <h3 style={{ fontSize: '1.5rem', marginBottom: '15px' }}>Start a New Mock Interview</h3>
-          <p style={{ color: 'var(--text-secondary)', marginBottom: '25px' }}>Upload a new resume or use your latest one to launch a live conversational AI interview.</p>
-          <button onClick={() => setCurrentView('new')} className="btn-primary" style={{ maxWidth: '250px' }}>Setup New Session</button>
-        </div>
-        
-        <div style={{ flex: 1, background: 'var(--surface-color)', padding: '40px', borderRadius: '16px', textAlign: 'center', border: '1px solid var(--glass-border)' }}>
-          <h3 style={{ fontSize: '1.5rem', marginBottom: '15px' }}>AI Career Summary</h3>
-          <p style={{ color: 'var(--text-secondary)', marginBottom: '25px' }}>Generate a comprehensive breakdown of your strengths and weaknesses across all past interviews.</p>
-          <button onClick={() => { setCurrentView('summary'); if(!aiSummary) handleGenerateSummary(); }} className="btn-secondary" style={{ maxWidth: '250px' }}>View Insights</button>
-        </div>
-      </div>
-    </div>
+      <div className="line"><h2>Recent interviews</h2><button className="text-btn" onClick={()=>setCurrentView('history')}>View history →</button></div>
+      {sessions.length === 0 && <p>Your interview scores and feedback will appear here after practice.</p>}
+      {sessions.slice(0,3).map(row=><button key={row._id} className="recent" onClick={()=>fetchSessionDetails(row._id)}>
+        <span>{row.jobRole}<small>{new Date(row.createdAt).toLocaleDateString()} · {row.interviewMode}</small></span>
+        <strong>{row.overallAverageScore == null ? row.status.replaceAll('_',' ') : row.overallAverageScore + '/10'} →</strong>
+      </button>)}
+    </section>
   );
 
   const renderNewInterview = () => (
     <div style={{ maxWidth: '600px', margin: '0 auto' }}>
-      <h2 style={{ fontSize: '1.8rem', marginBottom: '30px' }}>New Interview Setup</h2>
+      <h2 style={{ fontSize: '1.8rem', marginBottom: '30px' }}>New interview</h2>
+      <button className="connection" onClick={()=>settings('new')}>{connection ? 'Groq · ' + connection.chat + ' · Change' : 'Connect Groq to start →'}</button>
       
       <div style={{ background: 'var(--surface-color)', padding: '30px', borderRadius: '16px', border: '1px solid var(--glass-border)', marginBottom: '30px' }}>
         <h3 style={{ fontSize: '1.2rem', marginBottom: '15px' }}>1. Select Resume</h3>
@@ -392,7 +400,7 @@ const Dashboard = () => {
           {setupError && <div className="error-msg" style={{textAlign:'left'}}>{setupError}</div>}
           
           <button onClick={handleStartInterview} className="btn-primary" disabled={isStartingSession}>
-            {isStartingSession ? 'Analyzing Setup & Starting...' : 'Start Interview'}
+            {isStartingSession ? 'Analyzing Setup & Starting...' : connection ? 'Start Interview' : 'Connect Groq'}
           </button>
         </div>
       )}
@@ -430,7 +438,7 @@ const Dashboard = () => {
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           {sessions.map(session => {
             const date = new Date(session.createdAt).toLocaleDateString();
-            const avgScore = session.overallAverageScore || 'N/A';
+            const avgScore = session.overallAverageScore ?? 'N/A';
             
             return (
               <div key={session._id} className="history-item" onClick={() => fetchSessionDetails(session._id)}>
@@ -482,7 +490,7 @@ const Dashboard = () => {
             </div>
             <div style={{ textAlign: 'right' }}>
               <div className={`badge ${getScoreBadgeClass(selectedSession.overallAverageScore)}`} style={{ fontSize: '1.2rem', padding: '10px 20px', marginBottom: '10px', display: 'inline-block' }}>
-                {selectedSession.overallAverageScore ? `${selectedSession.overallAverageScore}/10` : 'N/A'}
+                {selectedSession.overallAverageScore != null ? `${selectedSession.overallAverageScore}/10` : 'N/A'}
               </div>
               {selectedSession.overallLabel && (
                 <div style={{ fontSize: '0.9rem', color: '#60a5fa', marginBottom: '5px' }}>{selectedSession.overallLabel}</div>
@@ -493,19 +501,19 @@ const Dashboard = () => {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px', marginTop: '15px' }}>
              <div style={{background: 'rgba(0,0,0,0.2)', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
                <div style={{fontSize:'0.8rem', color: '#8b949e'}}>Tech</div>
-               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallTechnicalScore || '-'}</div>
+               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallTechnicalScore ?? '-'}</div>
              </div>
              <div style={{background: 'rgba(0,0,0,0.2)', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
                <div style={{fontSize:'0.8rem', color: '#8b949e'}}>Comms</div>
-               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallCommunicationScore || '-'}</div>
+               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallCommunicationScore ?? '-'}</div>
              </div>
              <div style={{background: 'rgba(0,0,0,0.2)', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
                <div style={{fontSize:'0.8rem', color: '#8b949e'}}>Behav</div>
-               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallBehavioralScore || '-'}</div>
+               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallBehavioralScore ?? '-'}</div>
              </div>
              <div style={{background: 'rgba(0,0,0,0.2)', padding: '10px', borderRadius: '8px', textAlign: 'center'}}>
                <div style={{fontSize:'0.8rem', color: '#8b949e'}}>Prob Solv</div>
-               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallProblemSolvingScore || '-'}</div>
+               <div style={{fontSize:'1.1rem', fontWeight:'bold', color: '#e6edf3'}}>{selectedSession.overallProblemSolvingScore ?? '-'}</div>
              </div>
           </div>
 
@@ -527,8 +535,9 @@ const Dashboard = () => {
                 const isSystem = turn.role === 'system';
                 
                 // Match this turn to an answer record if possible
-                const matchingAnswer = selectedSession.answers?.find(a => 
-                  a.rawTranscript === turn.message || a.answer === turn.message || (a.code && turn.type === 'code_submission')
+                const matchingAnswer = turn.role === 'user' && selectedSession.answers?.find(a =>
+                  a.historyIndex != null ? a.historyIndex === idx :
+                    a.rawTranscript === turn.message || a.answer === turn.message || (a.code && turn.type === 'code_submission')
                 );
 
                 return (
@@ -546,14 +555,14 @@ const Dashboard = () => {
                       )}
 
                       {/* Show deep feedback if this was a scored turn */}
-                      {matchingAnswer?.score && !isAi && (
+                      {matchingAnswer?.score != null && !isAi && (
                         <div className="scored-answer-box">
                           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
                             <strong style={{color: '#60a5fa'}}>Evaluation</strong>
                             <span className={`badge ${getScoreBadgeClass(matchingAnswer.score)}`}>{matchingAnswer.score}/10</span>
                           </div>
                           
-                          {matchingAnswer.type === 'coding' && matchingAnswer.codeReview && (
+                          {matchingAnswer.type === 'coding' && matchingAnswer.codeReview?.passed != null && (
                             <div style={{fontSize:'0.85rem', marginBottom:'10px'}}>
                               <strong>Passed:</strong> {matchingAnswer.codeReview.passed ? 'Yes' : 'No'}<br/>
                               <strong>Correctness:</strong> {matchingAnswer.codeReview.correctness}<br/>
@@ -599,7 +608,7 @@ const Dashboard = () => {
        {!aiSummary && !isGeneratingSummary && (
          <div style={{ background: 'var(--surface-color)', padding: '40px', borderRadius: '16px', textAlign: 'center', border: '1px solid var(--glass-border)' }}>
             <p style={{ color: 'var(--text-secondary)', marginBottom: '20px' }}>Generate a comprehensive breakdown of your strengths, weaknesses, and trends across all past interviews.</p>
-            <button className="btn-primary" onClick={handleGenerateSummary} style={{ maxWidth: '250px' }}>Generate Summary</button>
+            <button className="btn-primary" onClick={handleGenerateSummary} style={{ maxWidth: '250px' }}>{connection ? 'Generate Summary' : 'Connect Groq'}</button>
             {summaryError && <p style={{color: '#ef4444', marginTop: '10px'}}>{summaryError}</p>}
          </div>
        )}
@@ -661,7 +670,7 @@ const Dashboard = () => {
   return (
     <div className="dashboard-container">
       <div className="sidebar">
-        <div className="sidebar-logo">AI Coach</div>
+        <div className="sidebar-logo"><b>IC</b> Interview Coach</div>
         
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
           <button className={`nav-link ${currentView === 'home' ? 'active' : ''}`} onClick={() => setCurrentView('home')}>
@@ -676,6 +685,7 @@ const Dashboard = () => {
           <button className={`nav-link ${currentView === 'summary' ? 'active' : ''}`} onClick={() => setCurrentView('summary')}>
             AI Summary
           </button>
+          <button className={'nav-link ' + (currentView==='settings'?'active':'')} onClick={()=>settings()}>AI settings</button>
         </div>
 
         <button className="nav-link" onClick={handleLogout} style={{ color: '#ef4444' }}>
@@ -683,14 +693,15 @@ const Dashboard = () => {
         </button>
       </div>
 
-      <div className="dashboard-main">
+      <main className="dashboard-main">
+        {currentView === 'settings' && <AISettings active={connection} onChange={setConnection} onDone={()=>setCurrentView(destination)} />}
         {currentView === 'home' && renderHome()}
         {currentView === 'new' && renderNewInterview()}
         {currentView === 'preview' && renderPreview()}
         {currentView === 'history' && renderHistory()}
         {currentView === 'detail' && renderSessionDetail()}
         {currentView === 'summary' && renderAISummary()}
-      </div>
+      </main>
     </div>
   );
 };
